@@ -90,7 +90,7 @@ def load_merged_translations() -> Tuple[Dict[str, str], Dict[str, str], Dict[str
     else:
         # Load all base batch files from translations/
         for fn in sorted(os.listdir(trans_dir)):
-            if fn.endswith(".json") and fn.startswith("batch_") and fn != "batch_17_harlem.json":
+            if fn.endswith(".json") and fn.startswith("batch_") and fn not in ("batch_16_alod_ui.json", "batch_17_harlem.json"):
                 try:
                     d = json.load(open(os.path.join(trans_dir, fn), encoding="utf-8"))
                     if isinstance(d, dict):
@@ -109,6 +109,19 @@ def load_merged_translations() -> Tuple[Dict[str, str], Dict[str, str], Dict[str
         for k, v in b15.items():
             if isinstance(k, str) and isinstance(v, str) and v:
                 glossary[k] = v
+
+    # Load all subsequent incremental batch files (batch_18+, etc.)
+    for fn in sorted(os.listdir(trans_dir)):
+        m = re.match(r"^batch_(\d+).*\.json$", fn)
+        if m and int(m.group(1)) >= 18:
+            try:
+                d = json.load(open(os.path.join(trans_dir, fn), encoding="utf-8"))
+                if isinstance(d, dict):
+                    for k, v in d.items():
+                        if isinstance(k, str) and isinstance(v, str) and v:
+                            glossary[k] = v
+            except Exception:
+                pass
 
     # Ensure core glossary overrides are respected ONLY if clean (no dirty artifacts)
     # Also fix any direct known typos in clean_glossary
@@ -132,17 +145,39 @@ def load_merged_translations() -> Tuple[Dict[str, str], Dict[str, str], Dict[str
 
 
 def get_clean_orig_map() -> Dict[str, str]:
-    """Map logical filename -> cleanest original Japanese file path."""
+    """Map logical filename -> cleanest original Japanese file path matching current device version."""
+    sync_dir = os.path.join(ROOT_DIR, "android_sync")
+    stat_files = sorted(
+        f for f in os.listdir(sync_dir) if re.fullmatch(r"device_stat_\d+\.json", f)
+    ) if os.path.isdir(sync_dir) else []
+    dev_stat = json.load(open(os.path.join(sync_dir, stat_files[-1]), encoding="utf-8")) if stat_files else {}
+
     m: Dict[str, str] = {}
+    # First pick DATA_DIR for any file updated since 2026-11-24 (mtime > 1795450000) or size changed
+    if os.path.isdir(DATA_DIR):
+        for fn in os.listdir(DATA_DIR):
+            if fn.endswith(".md5"):
+                continue
+            p = os.path.join(DATA_DIR, fn)
+            if not os.path.isfile(p):
+                continue
+            st = dev_stat.get(fn)
+            if st and st.get("mtime", 0) > 1795450000:
+                m[fn] = p
+
     for base in (ORIG_AIGISPULL, FULL_DUMP, DATA_DIR):
         if not os.path.isdir(base):
             continue
         for fn in os.listdir(base):
-            if fn.endswith(".md5"):
+            if fn.endswith(".md5") or fn in m:
                 continue
             p = os.path.join(base, fn)
-            if os.path.isfile(p) and fn not in m:
-                m[fn] = p
+            if not os.path.isfile(p):
+                continue
+            st = dev_stat.get(fn)
+            if st and base != DATA_DIR and os.path.getsize(p) != st.get("size"):
+                continue
+            m[fn] = p
     return m
 
 
@@ -345,6 +380,7 @@ def main():
     ap.add_argument("--include-harlem", action="store_true", help="Include HarlemEventText0/1.aar patching if batch_17 exists")
     args = ap.parse_args()
 
+    shutil.rmtree(OUT_DATA, ignore_errors=True)
     os.makedirs(OUT_DATA, exist_ok=True)
     os.makedirs(OUT_APK_DIR, exist_ok=True)
 
